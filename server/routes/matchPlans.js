@@ -37,6 +37,8 @@ function toOut(row, performanceScores) {
     positions2: row.positions2,
     formation2: row.formation2 || "",
     reserves: row.reserves,
+    teamId: row.team_id || null,
+    runPatterns: row.run_patterns || {},
     performanceScores: performanceScores || {},
     shareToken: row.share_token || null,
     updatedAt: row.updated_at,
@@ -46,7 +48,7 @@ function toOut(row, performanceScores) {
 router.get("/", async (req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `select id, division, opponent, to_char(match_date, 'YYYY-MM-DD') as date, updated_at
+      `select id, division, opponent, to_char(match_date, 'YYYY-MM-DD') as date, team_id, updated_at
        from match_plans order by match_date desc, updated_at desc`
     );
     // Performance scores now live in their own table (see schema.sql for
@@ -66,6 +68,7 @@ router.get("/", async (req, res, next) => {
         division: r.division || "",
         opponent: r.opponent || "Uden navn",
         date: r.date,
+        teamId: r.team_id || null,
         performanceScores: perfByPlan[r.id] || {},
         updatedAt: r.updated_at,
       }))
@@ -160,7 +163,7 @@ router.get("/:id", async (req, res, next) => {
     const { rows } = await pool.query(
       `select id, division, opponent, to_char(match_date, 'YYYY-MM-DD') as date, team_goals, defense,
               conquest, build_up, finishing, extras, general_notes, player_goals, player_goal_notes,
-              positions, formation, positions2, formation2, reserves, share_token, updated_at
+              positions, formation, positions2, formation2, reserves, team_id, run_patterns, share_token, updated_at
        from match_plans where id = $1`,
       [req.params.id]
     );
@@ -209,11 +212,11 @@ router.post("/", async (req, res, next) => {
       `insert into match_plans (
          id, division, opponent, match_date, team_goals, defense, conquest, build_up, finishing,
          extras, general_notes, player_goals, player_goal_notes, positions, formation, positions2, formation2,
-         reserves
-       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+         reserves, team_id, run_patterns
+       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
        returning id, division, opponent, to_char(match_date, 'YYYY-MM-DD') as date, team_goals, defense,
                  conquest, build_up, finishing, extras, general_notes, player_goals, player_goal_notes,
-                 positions, formation, positions2, formation2, reserves, updated_at`,
+                 positions, formation, positions2, formation2, reserves, team_id, run_patterns, updated_at`,
       [
         id,
         b.division || "",
@@ -233,6 +236,8 @@ router.post("/", async (req, res, next) => {
         JSON.stringify(b.positions2 || []),
         b.formation2 || "",
         JSON.stringify(b.reserves || []),
+        b.teamId || null,
+        JSON.stringify(b.runPatterns || {}),
       ]
     );
     res.status(201).json(toOut(rows[0], {}));
@@ -268,6 +273,8 @@ router.patch("/:id", async (req, res, next) => {
     const positions2 = JSON.stringify(pick("positions2", "positions2"));
     const formation2 = pick("formation2", "formation2");
     const reserves = JSON.stringify(pick("reserves", "reserves"));
+    const teamId = b.teamId !== undefined ? b.teamId || null : existing.team_id;
+    const runPatterns = JSON.stringify(pick("runPatterns", "run_patterns"));
     // Performance scores are not part of this update — they're written one
     // player at a time via PUT /:id/performance/:playerId instead.
 
@@ -276,11 +283,11 @@ router.patch("/:id", async (req, res, next) => {
          division = $2, opponent = $3, match_date = $4, team_goals = $5, defense = $6, conquest = $7,
          build_up = $8, finishing = $9, extras = $10, general_notes = $11, player_goals = $12,
          positions = $13, formation = $14, positions2 = $15, formation2 = $16, reserves = $17,
-         player_goal_notes = $18, updated_at = now()
+         player_goal_notes = $18, team_id = $19, run_patterns = $20, updated_at = now()
        where id = $1
        returning id, division, opponent, to_char(match_date, 'YYYY-MM-DD') as date, team_goals, defense,
                  conquest, build_up, finishing, extras, general_notes, player_goals, player_goal_notes,
-                 positions, formation, positions2, formation2, reserves, updated_at`,
+                 positions, formation, positions2, formation2, reserves, team_id, run_patterns, updated_at`,
       [
         req.params.id,
         division,
@@ -300,6 +307,8 @@ router.patch("/:id", async (req, res, next) => {
         formation2,
         reserves,
         playerGoalNotes,
+        teamId,
+        runPatterns,
       ]
     );
     const performanceScores = await getPerformanceMap(req.params.id);

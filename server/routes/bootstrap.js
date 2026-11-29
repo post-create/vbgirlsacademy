@@ -21,7 +21,7 @@ router.get("/", async (req, res, next) => {
       followups,
       developmentPlans,
     ] = await Promise.all([
-      pool.query("select id, name from teams order by name"),
+      pool.query("select id, name, run_line_types from teams order by name"),
       pool.query(
         `select id, name, primary_position, secondary_position, number, email, team_id, self_token, skill_group_id,
                 participation_level_id, goal_2_3y, goal_1_2y, goal_under_1y, active
@@ -135,7 +135,11 @@ router.get("/", async (req, res, next) => {
       config,
       players: playersOut,
       periods: periods.rows,
-      teams: teams.rows,
+      teams: teams.rows.map((t) => ({
+        id: t.id,
+        name: t.name,
+        runLineTypes: { dash: true, zig: true, ...(t.run_line_types || {}) },
+      })),
       evaluations: evaluationsOut,
       goals: goalsOut,
       coaches: coachesOut,

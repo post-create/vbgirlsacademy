@@ -595,3 +595,19 @@ create table if not exists statistics_views (
   created_at timestamptz not null default now()
 );
 create unique index if not exists idx_statistics_views_coach_name on statistics_views (coach_id, (lower(name)));
+
+-- Løbemønstre (run patterns) drawn on the Kampplan pitch. Which line styles
+-- a coach can pick (dashed, zigzag — a solid line is always available) is a
+-- per-team setting, so a match plan now knows which team it is for. Older
+-- plans have no team and fall back to "all styles on".
+alter table teams add column if not exists run_line_types jsonb not null default '{"dash": true, "zig": true}';
+alter table match_plans add column if not exists team_id text references teams(id) on delete set null;
+-- Keyed by lineup ("1" = Position & opstilling, "2" = opstilling 2), each an
+-- array of arrows: { id, from: { slot } | { a: parentArrowId }, d: {x,y},
+-- c: {x,y} | null, dash, zig, color, step }. Coordinates are pitch units
+-- (100 wide x 125 high, same as the pitch SVG) relative to the arrow's start,
+-- so an arrow follows its slot when the formation layout is edited. Arrows
+-- hang off a formation *slot*, not a player, so a copied plan keeps its
+-- patterns even when the lineup changes. Only read/written whole, like the
+-- lineups themselves.
+alter table match_plans add column if not exists run_patterns jsonb not null default '{}';

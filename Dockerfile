@@ -26,4 +26,8 @@ COPY --from=builder --chown=node:node /app ./
 
 USER node
 EXPOSE 3000
-CMD ["npm", "start"]
+# Bring the database schema up to date before the server starts. schema.sql
+# is idempotent (create/alter ... if not exists) and seed.js only fills empty
+# tables, so this is safe on every deploy and means a new column can never
+# reach production ahead of its migration.
+CMD ["sh", "-c", "node server/db/migrate.js && node server/index.js"]

@@ -64,6 +64,7 @@ import {
 import * as api from "./api.js";
 import { POSITION_CATALOG, formatPlayerPositions } from "./positions.js";
 import { LineupPitch, FormationsSettingsView, findFormation } from "./lineup.jsx";
+import { lineTypesOf } from "./runPatterns.jsx";
 import { VersionHistoryView } from "./VersionHistory.jsx";
 
 const LOGO_SRC =
@@ -1191,6 +1192,13 @@ export default function AcademyApp() {
       setData({ ...data, teams });
     });
 
+  const updateTeamLineTypes = (teamId, runLineTypes) =>
+    runMutation(async () => {
+      const updated = await api.updateTeam(teamId, { runLineTypes });
+      const teams = data.teams.map((t) => (t.id === teamId ? { ...t, runLineTypes: updated.runLineTypes } : t));
+      setData({ ...data, teams });
+    });
+
   const deleteTeam = (teamId) =>
     runMutation(async () => {
       await api.deleteTeam(teamId);
@@ -1504,7 +1512,7 @@ export default function AcademyApp() {
           <FollowupsLogView data={data} onRemoveFollowup={removeFollowup} />
         )}
 
-        {view === "matchPlans" && <KampplanView data={activeData} />}
+        {view === "matchPlans" && <KampplanView data={activeData} coach={authStatus.coach} />}
 
         {view === "kampScore" && <PlayerStatsView players={activeData.players} config={activeData.config} />}
 
@@ -1519,6 +1527,7 @@ export default function AcademyApp() {
             onCreate={createTeam}
             onRename={renameTeam}
             onDelete={deleteTeam}
+            onUpdateLineTypes={updateTeamLineTypes}
           />
         )}
 
@@ -3969,7 +3978,7 @@ function FollowupsLogView({ data, onRemoveFollowup }) {
   );
 }
 
-function TeamsView({ teams, players, onCreate, onRename, onDelete }) {
+function TeamsView({ teams, players, onCreate, onRename, onDelete, onUpdateLineTypes }) {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [editingId, setEditingId] = useState(null);
@@ -4059,6 +4068,27 @@ function TeamsView({ teams, players, onCreate, onRename, onDelete }) {
                 <div style={{ fontWeight: 700 }}>{t.name}</div>
                 <div style={styles.subtext}>
                   {countFor(t.id)} spiller{countFor(t.id) !== 1 ? "e" : ""}
+                </div>
+                <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center", marginTop: 6, fontSize: 13 }}>
+                  <span style={{ color: "#6B6B6B" }} title="Hvilke linjetyper der kan vælges, når der tegnes løbemønstre i holdets kampplaner. Fuld streg kan altid vælges.">
+                    Løbemønstre:
+                  </span>
+                  {[
+                    ["dash", "Stiplede pile"],
+                    ["zig", "Zigzag-pile"],
+                  ].map(([k, label]) => {
+                    const lt = lineTypesOf(t);
+                    return (
+                      <label key={k} style={{ display: "flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={lt[k]}
+                          onChange={(e) => onUpdateLineTypes(t.id, { ...lt, [k]: e.target.checked })}
+                        />
+                        {label}
+                      </label>
+                    );
+                  })}
                 </div>
               </div>
               <div style={{ display: "flex", gap: 6 }}>
@@ -6845,6 +6875,8 @@ function kpEmptyPlan() {
     positions2: [],
     formation2: "",
     reserves: [],
+    teamId: null,
+    runPatterns: {},
     performanceScores: {},
     shareToken: null,
   };
@@ -6971,8 +7003,8 @@ function kpPrintPlan(p) {
         return `<tr><td>${kpEscapeHtml(posForName ? posForName.position : "Res.")}</td><td>${kpEscapeHtml(
           name
         )}</td><td>${kpEscapeHtml(p.playerGoals[name] || "")}${
-          p.playerGoals[name] && (p.playerGoalNotes || {})[name]
-            ? "<br>" + kpEscapeHtml(p.playerGoalNotes[name]).replace(/\n/g, "<br>")
+          (p.playerGoalNotes || {})[name]
+            ? (p.playerGoals[name] ? "<br>" : "") + kpEscapeHtml(p.playerGoalNotes[name]).replace(/\n/g, "<br>")
             : ""
         }</td></tr>`;
       })
@@ -6989,10 +7021,13 @@ function kpPrintPlan(p) {
       .join("") || '<tr><td colspan="2">–</td></tr>';
   const reserveRows =
     (p.reserves || [])
-      .map((r) => (typeof r === "string" ? r : r.name))
-      .filter(Boolean)
-      .map((name) => `<tr><td>${kpEscapeHtml(name)}</td></tr>`)
-      .join("") || '<tr><td>–</td></tr>';
+      .map((r) => (typeof r === "string" ? { name: r } : r))
+      .filter((r) => r.name)
+      .map(
+        (r) =>
+          `<tr><td>${kpEscapeHtml(r.name)}</td><td>${r.subIn ? kpEscapeHtml(kpSubInLabel(p.positions, r.subIn)) : ""}</td></tr>`
+      )
+      .join("") || '<tr><td colspan="2">–</td></tr>';
   const filledGoals = p.teamGoals.filter(Boolean);
   const goalCols = [[], [], []];
   filledGoals.forEach((g, i) => goalCols[i % 3].push(g));
@@ -7105,7 +7140,7 @@ function kpPrintPlan(p) {
           <div class="pp-block">
             <h4>Reserver</h4>
             <table class="pp-table">
-              <thead><tr><th>Spiller</th></tr></thead>
+              <thead><tr><th>Spiller</th><th>Planlagt udskiftning</th></tr></thead>
               <tbody>${reserveRows}</tbody>
             </table>
           </div>
@@ -7281,6 +7316,9 @@ function KpPositionTable({
   formations,
   reserves,
   onLineupChange,
+  runPatterns,
+  onRunPatternsChange,
+  lineTypes,
 }) {
   const [expanded, setExpanded] = useState(false);
   const layout = findFormation(formations, formation);
@@ -7344,6 +7382,9 @@ function KpPositionTable({
               reserves={reserves}
               playerNames={playerNames}
               onChange={onLineupChange}
+              runPatterns={runPatterns}
+              onRunPatternsChange={onRunPatternsChange}
+              lineTypes={lineTypes}
             />
           </div>
         )}
@@ -7430,7 +7471,14 @@ function KpPositionTable({
 
 // Same collapsed-by-default pattern as KpCategorySection — see that
 // component's comment.
-function KpReserveTable({ reserves, onUpdate, onAdd, onRemove, playerNames }) {
+// Who's playing each position number in lineup 1 — the "Ind på" choices
+// read "9 · Bea B." so the coach sees who the reserve replaces.
+function kpSubInLabel(positions, num) {
+  const r = (positions || []).find((x) => String(x.position) === String(num) && x.name && x.name.trim());
+  return r ? `${num} · ${r.name.trim()}` : String(num);
+}
+
+function KpReserveTable({ reserves, onUpdate, onAdd, onRemove, playerNames, positions }) {
   const [expanded, setExpanded] = useState(false);
   const th = {
     textAlign: "left",
@@ -7470,6 +7518,9 @@ function KpReserveTable({ reserves, onUpdate, onAdd, onRemove, playerNames }) {
             <thead>
               <tr>
                 <th style={th}>Spillernavn</th>
+                <th style={{ ...th, width: 190 }} title="Den plads (positionsnummer i opstilling 1), reserven er tænkt til at skifte ind på">
+                  Planlagt udskiftning
+                </th>
                 <th style={{ ...th, width: 60, textAlign: "center" }} title="Vælg fra spillerlisten frem for at skrive navnet frit">
                   Liste
                 </th>
@@ -7503,6 +7554,20 @@ function KpReserveTable({ reserves, onUpdate, onAdd, onRemove, playerNames }) {
                           onChange={(e) => onUpdate(i, { name: e.target.value })}
                         />
                       )}
+                    </td>
+                    <td style={{ width: 190, padding: "4px 8px 4px 0" }}>
+                      <select
+                        style={styles.select}
+                        value={r.subIn || ""}
+                        onChange={(e) => onUpdate(i, { subIn: e.target.value })}
+                      >
+                        <option value="">Ikke valgt</option>
+                        {Array.from({ length: 11 }, (_, n) => String(n + 1)).map((n) => (
+                          <option key={n} value={n}>
+                            {kpSubInLabel(positions, n)}
+                          </option>
+                        ))}
+                      </select>
                     </td>
                     <td style={{ width: 60, padding: "4px 8px 4px 0", textAlign: "center" }}>
                       <input
@@ -8015,8 +8080,8 @@ function kpGoalOptionsForPlayer(data, playerId) {
 // categoryHeadRow styling). Takes raw content as children rather than an
 // items list, since what goes inside varies a lot more here (plain text,
 // a table, nothing to edit) than it does in the editor's own sections.
-function KpShareSection({ title, count, children }) {
-  const [expanded, setExpanded] = useState(false);
+function KpShareSection({ title, count, children, defaultOpen = false }) {
+  const [expanded, setExpanded] = useState(defaultOpen);
   return (
     <div style={styles.categoryBlock}>
       <div
@@ -8116,14 +8181,14 @@ function KampplanShareView({ plan }) {
   // The pitch replaces the position table when the plan's formation has a
   // layout; a formation without one (or since deleted) falls back to the
   // table so players still see who plays where.
-  const lineupSection = (title, sorted, rawPositions, formation, slots) => (
+  const lineupSection = (title, sorted, rawPositions, formation, slots, runPatterns) => (
     <KpShareSection title={title} count={sorted.length}>
       <div style={{ maxWidth: 220, marginBottom: 14 }}>
         <div style={styles.fieldLabel}>Formation</div>
         <div style={{ fontSize: 14, fontWeight: 600 }}>{formation || "–"}</div>
       </div>
       {slots && sorted.length > 0 ? (
-        <LineupPitch formation={{ slots }} positions={rawPositions} reserves={plan.reserves} />
+        <LineupPitch formation={{ slots }} positions={rawPositions} reserves={plan.reserves} runPatterns={runPatterns} />
       ) : sorted.length === 0 ? (
         <p style={styles.noSkills}>Ikke sat endnu.</p>
       ) : (
@@ -8166,6 +8231,51 @@ function KampplanShareView({ plan }) {
         <h1 style={styles.h1}>{plan.opponent || "Kampplan"}</h1>
         <p style={styles.subtext}>{kpFmtDate(plan.date)}</p>
 
+        <KpShareSection title="Målsætning for holdet" count={filledTeamGoals.length} defaultOpen>
+          {filledTeamGoals.length === 0 ? (
+            <p style={styles.noSkills}>–</p>
+          ) : (
+            filledTeamGoals.map((g, i) => (
+              <p key={i} style={{ margin: "0 0 8px" }}>
+                {g}
+              </p>
+            ))
+          )}
+        </KpShareSection>
+
+        {lineupSection("Position & opstilling", positionsSorted, plan.positions, plan.formation, plan.formationSlots, (plan.runPatterns || {})["1"])}
+
+        {lineup2Sorted.length > 0 &&
+          lineupSection("Position & opstilling 2", lineup2Sorted, plan.positions2, plan.formation2, plan.formationSlots2, (plan.runPatterns || {})["2"])}
+
+        <KpShareSection title="Reserver" count={reserveNamesUnique.length}>
+          {reserveNamesUnique.length === 0 ? (
+            <p style={styles.noSkills}>Ingen reserver.</p>
+          ) : (
+            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+              <thead>
+                <tr>
+                  <th style={th}>Navn</th>
+                  <th style={th}>Planlagt udskiftning</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...reserveNamesUnique]
+                  .sort((a, b) => a.localeCompare(b, "da"))
+                  .map((name) => {
+                    const r = (plan.reserves || []).find((x) => typeof x !== "string" && x.name && x.name.trim() === name);
+                    return (
+                      <tr key={name}>
+                        <td style={td}>{name}</td>
+                        <td style={td}>{r && r.subIn ? kpSubInLabel(plan.positions, r.subIn) : "–"}</td>
+                      </tr>
+                    );
+                  })}
+              </tbody>
+            </table>
+          )}
+        </KpShareSection>
+
         <KpShareSection title="Individuelle mål" count={goalNames.length}>
           {goalNames.length === 0 ? (
             <p style={styles.noSkills}>
@@ -8191,35 +8301,14 @@ function KampplanShareView({ plan }) {
                       <td style={{ ...td, width: 110 }}>{name}</td>
                       <td style={{ ...td, whiteSpace: "pre-wrap" }}>
                         {goal || ""}
-                        {goal && goalNote ? (
-                          <>
-                            <br />
-                            {goalNote}
-                          </>
-                        ) : null}
+                        {goal && goalNote ? <br /> : null}
+                        {goalNote || null}
                       </td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
-          )}
-        </KpShareSection>
-
-        {lineupSection("Position & opstilling", positionsSorted, plan.positions, plan.formation, plan.formationSlots)}
-
-        {lineup2Sorted.length > 0 &&
-          lineupSection("Position & opstilling 2", lineup2Sorted, plan.positions2, plan.formation2, plan.formationSlots2)}
-
-        <KpShareSection title="Målsætning for holdet" count={filledTeamGoals.length}>
-          {filledTeamGoals.length === 0 ? (
-            <p style={styles.noSkills}>–</p>
-          ) : (
-            filledTeamGoals.map((g, i) => (
-              <p key={i} style={{ margin: "0 0 8px" }}>
-                {g}
-              </p>
-            ))
           )}
         </KpShareSection>
 
@@ -8243,6 +8332,26 @@ function KampplanShareView({ plan }) {
 }
 
 function KampplanEditor({ plan, setPlan, onBack, onSave, onPrint, saving, players, data, formations }) {
+  // Which line styles the løbemønstre can use is a setting on the plan's
+  // team (Hold); a plan with no team gets every style.
+  const teams = (data && data.teams) || [];
+  const planTeam = teams.find((t) => t.id === plan.teamId) || null;
+  const lineTypes = lineTypesOf(planTeam);
+  const runPatterns = plan.runPatterns || {};
+  const setRunPatterns = (key) => (arrows) =>
+    setPlan((p) => ({ ...p, runPatterns: { ...(p.runPatterns || {}), [key]: arrows } }));
+  // Løbemønstre hang off formation slots, so a new formation would put them
+  // on different numbers — changing formation clears that lineup's arrows
+  // (after asking, if there are any).
+  const changeFormation = (formationField, key) => (v) => {
+    const n = (runPatterns[key] || []).length;
+    if (n > 0 && !window.confirm(`Skift formation? De ${n} løbemønster-pile i denne opstilling bliver slettet.`)) return;
+    setPlan({
+      ...plan,
+      [formationField]: v,
+      runPatterns: { ...runPatterns, [key]: [] },
+    });
+  };
   const roster = [...plan.positions]
     .filter((r) => r.name && r.name.trim())
     .sort((a, b) => Number(a.position) - Number(b.position));
@@ -8251,11 +8360,6 @@ function KampplanEditor({ plan, setPlan, onBack, onSave, onPrint, saving, player
     a.localeCompare(b, "da")
   );
   const nameToPlayer = new Map((players || []).filter((p) => p.name).map((p) => [p.name, p]));
-  // Whether each player's "Individuelt mål" row is in list-select mode —
-  // purely local UI state (not saved with the plan, same as a text field's
-  // focus state), matching the same "list or free text" convenience the
-  // position/reserve rows already have via their `useList` flag.
-  const [goalUseList, setGoalUseList] = useState({});
   // Starts collapsed, same as every other category block on this page (see
   // KpCategorySection) — this one is built inline rather than through that
   // component since it edits a plain string array, not {category, text}.
@@ -8319,7 +8423,22 @@ function KampplanEditor({ plan, setPlan, onBack, onSave, onPrint, saving, player
         <ChevronLeft size={16} /> Alle kampplaner
       </button>
 
-      <div style={{ ...styles.addCardCol, display: "grid", gridTemplateColumns: "1fr 2fr 1fr", gap: 14 }}>
+      <div style={{ ...styles.addCardCol, display: "grid", gridTemplateColumns: "1fr 1fr 2fr 1fr", gap: 14 }}>
+        <div>
+          <div style={styles.fieldLabel}>Hold</div>
+          <select
+            style={styles.select}
+            value={plan.teamId || ""}
+            onChange={(e) => setPlan({ ...plan, teamId: e.target.value || null })}
+          >
+            <option value="">Intet hold</option>
+            {teams.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </div>
         <div>
           <div style={styles.fieldLabel}>Række</div>
           <select
@@ -8475,7 +8594,10 @@ function KampplanEditor({ plan, setPlan, onBack, onSave, onPrint, saving, player
         onLineupChange={({ positions, reserves: nextReserves }) =>
           setPlan({ ...plan, positions, reserves: nextReserves })
         }
-        onFormationChange={(v) => setPlan({ ...plan, formation: v })}
+        onFormationChange={changeFormation("formation", "1")}
+        runPatterns={runPatterns["1"]}
+        onRunPatternsChange={setRunPatterns("1")}
+        lineTypes={lineTypes}
         onUpdate={(i, patch) => setPlan({ ...plan, positions: kpSetAt(plan.positions, i, patch) })}
         onAdd={() =>
           setPlan({ ...plan, positions: [...plan.positions, { position: "1", name: "", useList: true }] })
@@ -8485,6 +8607,7 @@ function KampplanEditor({ plan, setPlan, onBack, onSave, onPrint, saving, player
 
       <KpReserveTable
         reserves={reserves}
+        positions={plan.positions}
         playerNames={playerNames}
         onUpdate={(i, patch) => setPlan({ ...plan, reserves: kpSetAt(reserves, i, patch) })}
         onAdd={() => setPlan({ ...plan, reserves: [...reserves, { name: "", useList: true }] })}
@@ -8501,7 +8624,10 @@ function KampplanEditor({ plan, setPlan, onBack, onSave, onPrint, saving, player
         onLineupChange={({ positions, reserves: nextReserves }) =>
           setPlan({ ...plan, positions2: positions, reserves: nextReserves })
         }
-        onFormationChange={(v) => setPlan({ ...plan, formation2: v })}
+        onFormationChange={changeFormation("formation2", "2")}
+        runPatterns={runPatterns["2"]}
+        onRunPatternsChange={setRunPatterns("2")}
+        lineTypes={lineTypes}
         onUpdate={(i, patch) => setPlan({ ...plan, positions2: kpSetAt(plan.positions2, i, patch) })}
         onAdd={() =>
           setPlan({ ...plan, positions2: [...plan.positions2, { position: "1", name: "", useList: true }] })
@@ -8549,12 +8675,6 @@ function KampplanEditor({ plan, setPlan, onBack, onSave, onPrint, saving, player
                 <th style={{ textAlign: "left", fontSize: 11, textTransform: "uppercase", letterSpacing: 0.5, color: "#6B6B6B", padding: "0 8px 6px 0", fontWeight: 700 }}>
                   Individuelt mål
                 </th>
-                <th
-                  style={{ width: 60, textAlign: "center", fontSize: 11, textTransform: "uppercase", letterSpacing: 0.5, color: "#6B6B6B", padding: "0 8px 6px 0", fontWeight: 700 }}
-                  title="Vælg fra spillerens definerede mål frem for at skrive frit"
-                >
-                  Liste
-                </th>
               </tr>
             </thead>
             <tbody>
@@ -8562,47 +8682,46 @@ function KampplanEditor({ plan, setPlan, onBack, onSave, onPrint, saving, player
                 const posForName = roster.find((r) => r.name.trim() === name);
                 const player = nameToPlayer.get(name);
                 const goalOptions = player ? kpGoalOptionsForPlayer(data, player.id) : [];
-                const useList = Boolean(goalUseList[name]) && goalOptions.length > 0;
+                // The goal is always picked from the player's own
+                // udviklingsmål (latest period) — never typed freely. A saved
+                // goal that's no longer among them (e.g. carried over by
+                // copying a plan from an earlier period) stays visible as
+                // "(tidligere)" until a new one is picked; the note is kept.
+                const current = plan.playerGoals[name] || "";
+                const stale = current && !goalOptions.some((g) => g.label === current);
+                const setGoal = (v) =>
+                  setPlan({
+                    ...plan,
+                    playerGoals: { ...plan.playerGoals, [name]: v },
+                  });
                 return (
                   <tr key={name}>
                     <td style={{ width: 60, padding: "4px 8px 4px 0" }}>{posForName ? posForName.position : "Res."}</td>
                     <td style={{ width: 110, padding: "4px 8px 4px 0" }}>{name}</td>
                     <td style={{ padding: "4px 0" }}>
-                      {useList ? (
-                        <select
-                          style={styles.select}
-                          value={plan.playerGoals[name] || ""}
-                          onChange={(e) =>
-                            setPlan({
-                              ...plan,
-                              playerGoals: { ...plan.playerGoals, [name]: e.target.value },
-                            })
-                          }
+                      {goalOptions.length === 0 && !current ? (
+                        <p
+                          style={{ ...styles.noSkills, margin: "8px 0" }}
+                          title="Spilleren har ingen udviklingsmål med fokusområde i den nyeste periode"
                         >
-                          <option value="">Vælg mål</option>
+                          Intet udviklingsmål valgt til kampen
+                        </p>
+                      ) : (
+                        <select style={styles.select} value={current} onChange={(e) => setGoal(e.target.value)}>
+                          <option value="">Intet udviklingsmål valgt til kampen</option>
+                          {stale && <option value={current}>{current} (tidligere)</option>}
                           {goalOptions.map((g) => (
                             <option key={g.skillId} value={g.label}>
                               {g.label}
                             </option>
                           ))}
                         </select>
-                      ) : (
-                        <AutoTextarea
-                          style={{ ...styles.textarea, minHeight: 38 }}
-                          placeholder="Individuelt mål"
-                          value={plan.playerGoals[name] || ""}
-                          onChange={(e) =>
-                            setPlan({
-                              ...plan,
-                              playerGoals: { ...plan.playerGoals, [name]: e.target.value },
-                            })
-                          }
-                        />
                       )}
-                      {(plan.playerGoals[name] || "").trim() && (
+                      {/* A note can be written with or without a goal. */}
+                      {(
                         <AutoTextarea
                           style={{ ...styles.textarea, minHeight: 38, marginTop: 6 }}
-                          placeholder="Note til målet"
+                          placeholder={current.trim() ? "Note til målet" : "Note til spilleren"}
                           value={(plan.playerGoalNotes || {})[name] || ""}
                           onChange={(e) =>
                             setPlan({
@@ -8612,19 +8731,6 @@ function KampplanEditor({ plan, setPlan, onBack, onSave, onPrint, saving, player
                           }
                         />
                       )}
-                    </td>
-                    <td style={{ width: 60, padding: "4px 8px 4px 0", textAlign: "center" }}>
-                      <input
-                        type="checkbox"
-                        checked={useList}
-                        disabled={goalOptions.length === 0}
-                        onChange={(e) => setGoalUseList({ ...goalUseList, [name]: e.target.checked })}
-                        title={
-                          goalOptions.length === 0
-                            ? "Spilleren har ingen mål med fokusområder sat endnu"
-                            : "Vælg fra spillerens definerede mål frem for at skrive frit"
-                        }
-                      />
                     </td>
                   </tr>
                 );
@@ -9857,7 +9963,7 @@ function PlayerStatsView({ players, config, withFilters = false }) {
   );
 }
 
-function KampplanView({ data }) {
+function KampplanView({ data, coach }) {
   const players = data.players;
   const [subView, setSubView] = useState("list");
   const [loading, setLoading] = useState(true);
@@ -9891,8 +9997,16 @@ function KampplanView({ data }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // A new plan starts on the logged-in coach's team, or the only team there is.
+  const defaultTeamId = () => {
+    const teams = data.teams || [];
+    const me = coach && (data.coaches || []).find((c) => c.id === coach.id);
+    if (me && me.teamId && teams.some((t) => t.id === me.teamId)) return me.teamId;
+    return teams.length === 1 ? teams[0].id : null;
+  };
+
   const openNew = () => {
-    setPlan(kpEmptyPlan());
+    setPlan({ ...kpEmptyPlan(), teamId: defaultTeamId() });
     setSubView("editor");
   };
 
@@ -9918,7 +10032,18 @@ function KampplanView({ data }) {
       // it over would make KpShareLinkCard show a link that actually still
       // points at the original match until this copy is saved and a fresh
       // token is generated for it.
-      setPlan({ ...full, id: null, opponent: "", date: todayStr(), performanceScores: {}, shareToken: null });
+      // Everything else — lineups, team and løbemønstre (runPatterns) — is
+      // carried over as-is; the arrows hang off formation slots, so they
+      // still make sense when the copy gets a different lineup.
+      setPlan({
+        ...full,
+        id: null,
+        opponent: "",
+        date: todayStr(),
+        runPatterns: JSON.parse(JSON.stringify(full.runPatterns || {})),
+        performanceScores: {},
+        shareToken: null,
+      });
       setSubView("editor");
     } catch (e) {
       setError(true);

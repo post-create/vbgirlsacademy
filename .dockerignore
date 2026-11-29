@@ -8,8 +8,13 @@ client/dist
 client/.env
 client/.env.*
 npm-debug.log*
+*.log
 Dockerfile
 .dockerignore
 README.md
 .vscode
+.claude
 coverage
+deploy.ps1
+test-local.ps1
+App_1.jsx

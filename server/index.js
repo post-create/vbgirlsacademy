@@ -51,7 +51,12 @@ app.use(
     saveUninitialized: false,
     cookie: {
       httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
+      // COOKIE_SECURE=false lets the production Docker image run over plain
+      // http://localhost (test-local.ps1 -Docker). Unset in Coolify, so
+      // production keeps secure cookies.
+      secure: process.env.COOKIE_SECURE
+        ? process.env.COOKIE_SECURE === "true"
+        : process.env.NODE_ENV === "production",
       sameSite: "lax",
       maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
     },

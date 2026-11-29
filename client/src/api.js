@@ -54,6 +54,11 @@ export function renameTeam(id, name) {
   return request("PATCH", `/api/teams/${id}`, { name });
 }
 
+// patch: { name?, runLineTypes?: { dash, zig } }
+export function updateTeam(id, patch) {
+  return request("PATCH", `/api/teams/${id}`, patch);
+}
+
 export function deleteTeam(id) {
   return request("DELETE", `/api/teams/${id}`);
 }

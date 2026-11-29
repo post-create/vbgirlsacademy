@@ -7,6 +7,35 @@
 // change goes live; `date` is the day it was released (YYYY-MM-DD).
 export const CHANGELOG = [
   {
+    date: "2026-11-29",
+    items: [
+      {
+        kind: "nyt",
+        text: "Løbemønstre i kampplanen: tryk på Løbemønstre over banen, og træk fra en spiller for at tegne en pil. Træk fra en pils ende for at fortsætte mønstret, og klik på en pil for at bue den, flytte enden, skifte farve eller sætte trin-nummer. Pilene hører til pladsen på banen, kommer med når kampplanen kopieres, og vises på spillernes delelink.",
+      },
+      {
+        kind: "nyt",
+        text: "Hold: vælg for hvert hold, om løbemønstre kan tegnes med stiplede pile og/eller zigzag-pile (fuld streg kan altid vælges). Kampplanen har fået et Hold-felt, så den ved hvilket holds opsætning, der gælder.",
+      },
+      {
+        kind: "nyt",
+        text: "Reserver: vælg under Planlagt udskiftning, hvilken plads reserven skal skiftes ind på. Det vises ved banen, på delelinket og på print.",
+      },
+      {
+        kind: "forbedret",
+        text: "Delelinket starter med Målsætning for holdet (åben), derefter opstilling, reserver (nu med) og individuelle mål.",
+      },
+      {
+        kind: "forbedret",
+        text: "Individuelle mål vælges altid fra spillerens udviklingsmål, også i en kopieret kampplan. Der kan skrives en note til alle spillere, også uden udviklingsmål.",
+      },
+      {
+        kind: "forbedret",
+        text: "Banen i kampplanen er større på pc, og spillerlisten ved siden af står nu alfabetisk under hinanden. Skifter du formation, slettes opstillingens løbemønstre (du bliver spurgt først).",
+      },
+    ],
+  },
+  {
     date: "2026-11-02",
     items: [
       {

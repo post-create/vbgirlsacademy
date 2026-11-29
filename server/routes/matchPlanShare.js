@@ -13,7 +13,7 @@ router.get("/:token", async (req, res, next) => {
   try {
     const { rows } = await pool.query(
       `select opponent, to_char(match_date, 'YYYY-MM-DD') as date, team_goals, defense, conquest,
-              build_up, finishing, extras, player_goals, player_goal_notes, positions, formation, positions2, formation2, reserves
+              build_up, finishing, extras, player_goals, player_goal_notes, positions, formation, positions2, formation2, reserves, run_patterns
        from match_plans where share_token = $1`,
       [req.params.token]
     );
@@ -55,6 +55,7 @@ router.get("/:token", async (req, res, next) => {
       formation2: plan.formation2 || "",
       formationSlots2: layoutFor(plan.formation2),
       reserves: plan.reserves,
+      runPatterns: plan.run_patterns || {},
     });
   } catch (err) {
     next(err);

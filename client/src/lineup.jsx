@@ -2,6 +2,15 @@ import React, { useState, useEffect, useRef } from "react";
 import { Plus, X } from "lucide-react";
 import * as api from "./api.js";
 import { POSITION_CATALOG } from "./positions.js";
+import {
+  RunPatternArt,
+  RunPatternControls,
+  RUN_COLORS,
+  arrowGeo,
+  arrowStyleName,
+  deleteArrow,
+  newArrowId,
+} from "./runPatterns.jsx";
 
 // Lineup pitch for the Kampplan: a formation is a set of slots (a 1-11
 // position number at an x/y spot, both 0-100, y=0 the opponent's goal), and
@@ -322,7 +331,9 @@ function applyMove(model, slots, source, target) {
   return m;
 }
 
-function modelToRows(model, slots, useListByName) {
+// reserveByName keeps whatever else a reserve row carries (e.g. subIn, the
+// position she is planned to come on at) when the pitch rewrites the list.
+function modelToRows(model, slots, useListByName, reserveByName = new Map()) {
   const positions = [];
   model.slotNames.forEach((name, i) => {
     if (name) {
@@ -332,7 +343,11 @@ function modelToRows(model, slots, useListByName) {
   model.leftover.forEach((r) => {
     positions.push({ position: r.position, name: r.name, useList: r.useList ?? useListByName.get(r.name) ?? true });
   });
-  const reserves = model.reserves.map((name) => ({ name, useList: useListByName.get(name) ?? true }));
+  const reserves = model.reserves.map((name) => ({
+    ...(reserveByName.get(name) || {}),
+    name,
+    useList: useListByName.get(name) ?? true,
+  }));
   return { positions, reserves };
 }
 
@@ -365,6 +380,12 @@ function Chip({ name, selected, handlers, draggable }) {
         userSelect: "none",
         WebkitUserSelect: "none",
         whiteSpace: "nowrap",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        // In the scrolling column a long list would otherwise squeeze every
+        // chip below its text height (flex items shrink by default).
+        flexShrink: 0,
+        lineHeight: "18px",
       }}
     >
       {name}
@@ -385,7 +406,7 @@ function Zone({ label, hint, dropId, hover, onClick, children, maxHeight }) {
       }}
     >
       <div style={{ ...ui.label, marginBottom: 6 }}>{label}</div>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, maxHeight, overflowY: maxHeight ? "auto" : "visible" }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight, overflowY: maxHeight ? "auto" : "visible" }}>
         {children}
         {React.Children.count(children) === 0 && <span style={{ fontSize: 12, color: "#8A8A8A" }}>{hint}</span>}
       </div>
@@ -416,16 +437,39 @@ function useIsPhone() {
 // players can be dragged between slots, the reserves and the rest of the
 // squad — or tapped: tap a player, then tap where they should go, which
 // keeps it usable on a tablet.
-export function LineupPitch({ formation, positions, reserves, playerNames, onChange }) {
+//
+// Løbemønstre: `runPatterns` (an array of arrows, see runPatterns.jsx) are
+// drawn on the pitch whenever given. With `onRunPatternsChange` the coach
+// gets a "Løbemønstre" mode to draw them; `lineTypes` ({ dash, zig }, from
+// the plan's team) decides which line styles can be picked — a solid line
+// is always available.
+export function LineupPitch({
+  formation,
+  positions,
+  reserves,
+  playerNames,
+  onChange,
+  runPatterns,
+  onRunPatternsChange,
+  lineTypes,
+}) {
   const isPhone = useIsPhone();
-  const readOnly = !onChange || isPhone;
+  const [mode, setMode] = useState("lineup");
+  const canDraw = Boolean(onRunPatternsChange) && !isPhone;
+  const drawing = canDraw && mode === "run";
+  const readOnly = !onChange || isPhone || drawing;
   const slots = formation.slots;
   const model = buildModel(slots, positions, reserves);
+  const arrows = runPatterns || [];
 
   const useListByName = new Map();
   (positions || []).forEach((r) => r.name && useListByName.set(r.name.trim(), r.useList !== false));
   (reserves || []).forEach((r) => {
     if (typeof r !== "string" && r.name) useListByName.set(r.name.trim(), r.useList !== false);
+  });
+  const reserveByName = new Map();
+  (reserves || []).forEach((r) => {
+    if (typeof r !== "string" && r.name) reserveByName.set(r.name.trim(), r);
   });
 
   const [selected, setSelected] = useState(null);
@@ -436,13 +480,13 @@ export function LineupPitch({ formation, positions, reserves, playerNames, onCha
   // they read the current model/onChange through a ref instead of closing
   // over whatever was true when the drag started.
   const live = useRef({});
-  live.current = { model, slots, onChange, useListByName };
+  live.current = { model, slots, onChange, useListByName, reserveByName };
 
   const commit = (source, target) => {
-    const { model: mdl, slots: sl, onChange: cb, useListByName: ul } = live.current;
+    const { model: mdl, slots: sl, onChange: cb, useListByName: ul, reserveByName: rb } = live.current;
     const next = applyMove(mdl, sl, source, target);
     if (next === mdl) return;
-    cb(modelToRows(next, sl, ul));
+    cb(modelToRows(next, sl, ul, rb));
   };
 
   const sourceName = (source) =>
@@ -514,14 +558,348 @@ export function LineupPitch({ formation, positions, reserves, playerNames, onCha
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [positions, reserves]);
 
+  // ---------------- Løbemønstre ----------------
+  const lt = { dash: true, zig: true, ...(lineTypes || {}) };
+  const [tool, setTool] = useState({ dash: false, zig: false, color: "#FFFFFF" });
+  const [selArrow, setSelArrow] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [showSteps, setShowSteps] = useState(true);
+  const undoStack = useRef([]);
+  const svgRef = useRef(null);
+  const liveRun = useRef({});
+  liveRun.current = { arrows, slots, onRunPatternsChange };
+
+  const setArrows = (next, pushUndo = true) => {
+    const { arrows: cur, onRunPatternsChange: cb } = liveRun.current;
+    if (pushUndo) {
+      undoStack.current.push(cur);
+      if (undoStack.current.length > 60) undoStack.current.shift();
+    }
+    cb(next);
+  };
+  const undoRun = () => {
+    const prev = undoStack.current.pop();
+    if (prev) {
+      setSelArrow(null);
+      liveRun.current.onRunPatternsChange(prev);
+    }
+  };
+  const patchArrow = (id, patch) => setArrows(arrows.map((a) => (a.id === id ? { ...a, ...patch } : a)));
+  const selectedArrow = selArrow ? arrows.find((a) => a.id === selArrow) : null;
+
+  // A style picked while it's switched off for the team just isn't applied.
+  const toolDash = tool.dash && lt.dash;
+  const toolZig = tool.zig && lt.zig;
+
+  const toPitch = (ev) => {
+    const svg = svgRef.current;
+    if (!svg) return { x: 0, y: 0 };
+    const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    return { x: p.x, y: p.y };
+  };
+
+  const onRunPointerDown = (e, target) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (!target) {
+      setSelArrow(null);
+      return;
+    }
+    const startArrows = liveRun.current.arrows;
+    let kind;
+    let from;
+    let S;
+    if (target.kind === "arrow") {
+      setSelArrow(target.id);
+      return;
+    } else if (target.kind === "slot") {
+      kind = "new";
+      from = { slot: target.index };
+      const s = liveRun.current.slots[target.index];
+      S = { x: s.x, y: (s.y * 125) / 100 };
+    } else if (target.kind === "end") {
+      kind = "new";
+      from = { a: target.id };
+      const par = startArrows.find((a) => a.id === target.id);
+      const g = par && arrowGeo(startArrows, liveRun.current.slots, par);
+      if (!g) return;
+      S = g.E;
+    } else {
+      kind = target.kind; // "bend" | "move-end"
+    }
+
+    let pushed = false;
+    const move = (ev) => {
+      const p = toPitch(ev);
+      if (kind === "new") {
+        setPreview({ S, E: p, C: { x: (S.x + p.x) / 2, y: (S.y + p.y) / 2 }, dash: toolDash, zig: toolZig, color: tool.color });
+        return;
+      }
+      const { arrows: cur, slots: sl } = liveRun.current;
+      const a = cur.find((x) => x.id === target.id);
+      const g = a && arrowGeo(cur, sl, a);
+      if (!g) return;
+      let patch;
+      if (kind === "move-end") patch = { d: { x: p.x - g.S.x, y: p.y - g.S.y } };
+      else {
+        // Drag the curve's midpoint: solve for the quadratic control point.
+        const C = { x: 2 * p.x - (g.S.x + g.E.x) / 2, y: 2 * p.y - (g.S.y + g.E.y) / 2 };
+        patch = { c: { x: C.x - g.S.x, y: C.y - g.S.y } };
+      }
+      // One undo step for the whole drag, not one per pointer move.
+      setArrows(cur.map((x) => (x.id === a.id ? { ...x, ...patch } : x)), !pushed);
+      pushed = true;
+    };
+    const finish = (ev, cancelled) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      setPreview(null);
+      if (cancelled || kind !== "new") return;
+      const p = toPitch(ev);
+      if (Math.hypot(p.x - S.x, p.y - S.y) < 3) {
+        // A tap on a player (no drag) just clears the arrow selection.
+        if (target.kind === "slot") setSelArrow(null);
+        else setSelArrow(target.id);
+        return;
+      }
+      const cur = liveRun.current.arrows;
+      const par = from.a ? cur.find((x) => x.id === from.a) : null;
+      const a = {
+        id: newArrowId(),
+        from,
+        d: { x: p.x - S.x, y: p.y - S.y },
+        c: null,
+        dash: toolDash,
+        zig: toolZig,
+        color: tool.color,
+        step: par ? (par.step || 1) + 1 : 1,
+      };
+      setArrows([...cur, a]);
+      setSelArrow(a.id);
+    };
+    const up = (ev) => finish(ev, false);
+    const cancel = (ev) => finish(ev, true);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+  };
+
+  // Delete / Ctrl+Z / Escape while drawing — ignored when typing in a field.
+  useEffect(() => {
+    if (!drawing) return undefined;
+    const onKey = (e) => {
+      if (e.target.closest && e.target.closest("input,select,textarea")) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        undoRun();
+      } else if ((e.key === "Delete" || e.key === "Backspace") && selArrow) {
+        e.preventDefault();
+        const id = selArrow;
+        setSelArrow(null);
+        setArrows(deleteArrow(liveRun.current.arrows, id));
+      } else if (e.key === "Escape") setSelArrow(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawing, selArrow]);
+
+  useEffect(() => {
+    if (selArrow && !arrows.some((a) => a.id === selArrow)) setSelArrow(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [arrows]);
+
+  const toggleStyle = (k) => {
+    if (selectedArrow) {
+      const v = !selectedArrow[k];
+      setTool((t) => ({ ...t, [k]: v }));
+      patchArrow(selectedArrow.id, { [k]: v });
+    } else setTool((t) => ({ ...t, [k]: !t[k] }));
+  };
+  const pickColor = (c) => {
+    setTool((t) => ({ ...t, color: c }));
+    if (selectedArrow) patchArrow(selectedArrow.id, { color: c });
+  };
+  const curStyle = selectedArrow || { dash: toolDash, zig: toolZig };
+  const curColor = selectedArrow ? selectedArrow.color : tool.color;
+  const selectedFrom =
+    selectedArrow && selectedArrow.from && selectedArrow.from.slot != null ? slots[selectedArrow.from.slot] : null;
+  const selectedFromName = selectedFrom ? model.slotNames[selectedArrow.from.slot] : null;
+  const pressed = (on) => (on ? { ...ui.primaryBtn } : { ...ui.ghostBtn });
+
+  const runToolbar = (
+    <div style={{ flex: "1 1 220px", minWidth: 220, display: "flex", flexDirection: "column", gap: 14 }}>
+      {(lt.dash || lt.zig) && (
+        <div>
+          <div style={{ ...ui.label, marginBottom: 6 }}>Linje</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {lt.dash && (
+              <button type="button" aria-pressed={!!curStyle.dash} style={pressed(curStyle.dash)} onClick={() => toggleStyle("dash")}>
+                Stiplet
+              </button>
+            )}
+            {lt.zig && (
+              <button type="button" aria-pressed={!!curStyle.zig} style={pressed(curStyle.zig)} onClick={() => toggleStyle("zig")}>
+                Zigzag
+              </button>
+            )}
+          </div>
+          <p style={{ ...ui.sub, fontSize: 12 }}>
+            {selectedArrow ? "Pilen er: " : "Nye pile bliver: "}
+            {arrowStyleName(curStyle).toLowerCase()}.
+          </p>
+        </div>
+      )}
+      <div>
+        <div style={{ ...ui.label, marginBottom: 6 }}>Farve</div>
+        <div style={{ display: "flex", gap: 6 }}>
+          {RUN_COLORS.map(([c, n]) => (
+            <button
+              key={c}
+              type="button"
+              title={n}
+              aria-label={n}
+              aria-pressed={curColor === c}
+              onClick={() => pickColor(c)}
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 8,
+                cursor: "pointer",
+                background: "#F6F3EC",
+                border: curColor === c ? "3px solid #E2231A" : "1px solid #D9D4C7",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: 0,
+              }}
+            >
+              <span style={{ width: 18, height: 18, borderRadius: "50%", background: c, border: "1px solid rgba(0,0,0,0.3)" }} />
+            </button>
+          ))}
+        </div>
+      </div>
+      <div style={{ background: "#FAF9F6", border: "1px dashed #C9C3B3", borderRadius: 10, padding: 10 }}>
+        <div style={{ ...ui.label, marginBottom: 6 }}>Valgt pil</div>
+        {selectedArrow ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ fontSize: 13 }}>
+              <b>{arrowStyleName(selectedArrow)}</b>{" "}
+              <span style={{ color: "#6B6B6B" }}>
+                {selectedFrom
+                  ? `fra ${selectedFrom.position}${selectedFromName ? ` · ${selectedFromName}` : ""}`
+                  : "i forlængelse af en anden pil"}
+              </span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span style={{ fontSize: 13 }}>Trin</span>
+              <button
+                type="button"
+                style={ui.ghostBtn}
+                aria-label="Tidligere trin"
+                onClick={() => patchArrow(selectedArrow.id, { step: Math.max(1, (selectedArrow.step || 1) - 1) })}
+              >
+                −
+              </button>
+              <b style={{ minWidth: 18, textAlign: "center" }}>{selectedArrow.step || 1}</b>
+              <button
+                type="button"
+                style={ui.ghostBtn}
+                aria-label="Senere trin"
+                onClick={() => patchArrow(selectedArrow.id, { step: (selectedArrow.step || 1) + 1 })}
+              >
+                +
+              </button>
+            </div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <button type="button" style={ui.ghostBtn} onClick={() => patchArrow(selectedArrow.id, { c: null })}>
+                Gør lige
+              </button>
+              <button
+                type="button"
+                style={ui.dangerBtn}
+                onClick={() => {
+                  const id = selectedArrow.id;
+                  setSelArrow(null);
+                  setArrows(deleteArrow(arrows, id));
+                }}
+              >
+                Slet pil
+              </button>
+            </div>
+          </div>
+        ) : (
+          <p style={{ ...ui.sub, fontSize: 12, margin: 0 }}>Klik på en pil for at rette den.</p>
+        )}
+      </div>
+      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+        <input type="checkbox" checked={showSteps} onChange={(e) => setShowSteps(e.target.checked)} /> Vis trin-numre på pilene
+      </label>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+        <button type="button" style={ui.ghostBtn} onClick={undoRun} disabled={undoStack.current.length === 0}>
+          Fortryd
+        </button>
+        <button
+          type="button"
+          style={ui.dangerBtn}
+          disabled={arrows.length === 0}
+          onClick={() => {
+            if (!window.confirm("Ryd alle løbemønstre i denne opstilling?")) return;
+            setSelArrow(null);
+            setArrows([]);
+          }}
+        >
+          Ryd alle pile
+        </button>
+      </div>
+      <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: "#6B6B6B" }}>
+        <li>Træk fra en spiller for at tegne en pil. En spiller kan have flere pile.</li>
+        <li>Træk fra en pils endepunkt for at fortsætte mønstret (fx løb og så aflevering).</li>
+        <li>Klik på en pil, og træk i den hvide prik for at bue den eller i den røde for at flytte enden.</li>
+        <li>Pilene hører til pladsen på banen, så de bliver, når du bytter spillere eller kopierer kampplanen.</li>
+      </ul>
+    </div>
+  );
+
   const onPitch = new Set([...model.slotNames.filter(Boolean), ...model.leftover.map((r) => r.name), ...model.reserves]);
-  const others = (playerNames || []).filter((n) => !onPitch.has(n));
+  const others = (playerNames || []).filter((n) => !onPitch.has(n)).sort((a, b) => a.localeCompare(b, "da"));
+  // On a PC, where the coach edits, the pitch gets more room (easier to draw
+  // on) — up to 600px wide, but never taller than the window allows. The
+  // share link and phones keep the smaller read-only pitch.
+  const wide = Boolean(onChange || onRunPatternsChange) && !isPhone;
+  const pitchMax = wide ? "max(420px, min(600px, calc((100vh - 140px) / 1.25)))" : 420;
 
   return (
     <div>
-      <div style={readOnly ? undefined : { display: "flex", flexWrap: "wrap", gap: 20, alignItems: "flex-start" }}>
-      <div style={readOnly ? undefined : { flex: "0 1 420px", minWidth: 280 }}>
-      <PitchSurface>
+      <div style={readOnly && !drawing ? undefined : { display: "flex", flexWrap: "wrap", gap: 20, alignItems: "flex-start" }}>
+      <div style={readOnly && !drawing ? undefined : { flex: "0 1 600px", minWidth: 280 }}>
+      {canDraw && (
+        <div style={{ display: "flex", gap: 6, justifyContent: "center", marginBottom: 10 }}>
+          <button type="button" aria-pressed={mode === "lineup"} style={pressed(mode === "lineup")} onClick={() => setMode("lineup")}>
+            Opstilling
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === "run"}
+            style={pressed(mode === "run")}
+            onClick={() => setMode("run")}
+          >
+            Løbemønstre{arrows.length ? ` (${arrows.length})` : ""}
+          </button>
+        </div>
+      )}
+      <PitchSurface maxWidth={pitchMax}>
+        {arrows.length > 0 || preview ? (
+          <RunPatternArt
+            arrows={arrows}
+            slots={slots}
+            selectedId={drawing ? selArrow : null}
+            showSteps={showSteps}
+            preview={preview}
+          />
+        ) : null}
         {slots.map((slot, i) => {
           const name = model.slotNames[i];
           const isSel = selected && selected.kind === "slot" && selected.index === i;
@@ -562,6 +940,15 @@ export function LineupPitch({ formation, positions, reserves, playerNames, onCha
             </React.Fragment>
           );
         })}
+        {drawing && (
+          <RunPatternControls
+            arrows={arrows}
+            slots={slots}
+            selectedId={selArrow}
+            innerRef={svgRef}
+            onPointerDown={onRunPointerDown}
+          />
+        )}
       </PitchSurface>
 
       {!readOnly && (
@@ -569,10 +956,17 @@ export function LineupPitch({ formation, positions, reserves, playerNames, onCha
           Træk en spiller til en plads — eller tryk på en spiller og så på pladsen.
         </p>
       )}
+      {drawing && (
+        <p style={{ ...ui.sub, fontSize: 12, textAlign: "center", marginTop: 8 }}>
+          Holdet angriber opad. Træk fra en spiller for at tegne et løb.
+        </p>
+      )}
       </div>
 
+      {drawing && runToolbar}
+
       {!readOnly && (
-        <div style={{ flex: "1 1 220px", minWidth: 220, display: "flex", flexDirection: "column", gap: 12 }}>
+        <div style={{ flex: "0 0 210px", width: 210, display: "flex", flexDirection: "column", gap: 12 }}>
           <Zone
             label="Reserver"
             hint="Træk spillere hertil"
@@ -580,12 +974,12 @@ export function LineupPitch({ formation, positions, reserves, playerNames, onCha
             hover={hover === "reserves"}
             onClick={() => tapTarget({ kind: "reserves" })}
           >
-            {model.reserves.map((name) => {
+            {[...model.reserves].sort((a, b) => a.localeCompare(b, "da")).map((name) => {
               const src = { kind: "reserve", name };
               return (
                 <Chip
                   key={name}
-                  name={name}
+                  name={reserveByName.get(name)?.subIn ? `${name} → ${reserveByName.get(name).subIn}` : name}
                   draggable
                   selected={sameSource(selected, src)}
                   handlers={{ onPointerDown: (e) => onPointerDown(e, src) }}
@@ -597,8 +991,8 @@ export function LineupPitch({ formation, positions, reserves, playerNames, onCha
           {model.leftover.length > 0 && (
             <div>
               <div style={{ ...ui.label, marginBottom: 6 }}>I opstillingen, men uden plads på banen</div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                {model.leftover.map((r) => {
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                {[...model.leftover].sort((a, b) => a.name.localeCompare(b.name, "da")).map((r) => {
                   const src = { kind: "leftover", name: r.name };
                   return (
                     <Chip
@@ -615,12 +1009,12 @@ export function LineupPitch({ formation, positions, reserves, playerNames, onCha
           )}
 
           <Zone
-            label="Andre spillere (træk hertil for at tage en spiller ud)"
+            label="Andre spillere (træk hertil for at tage ud)"
             hint="Alle spillere er i brug"
             dropId="other"
             hover={hover === "other"}
             onClick={() => tapTarget({ kind: "other" })}
-            maxHeight={320}
+            maxHeight={460}
           >
             {others.map((name) => {
               const src = { kind: "other", name };
