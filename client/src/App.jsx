@@ -6914,7 +6914,7 @@ function kpLinkify(text) {
 }
 
 const KP_PRINT_CSS = `
-.pp-page{ font-family:var(--font-body);color:#111;font-size:13.5px;line-height:1.32; }
+.pp-page{ font-family:var(--font-body);color:#111;font-size:13px;line-height:1.32; }
 .pp-head{
   font-family:var(--font-display);font-weight:600;font-size:19px;border-bottom:2px solid #111;
   padding-bottom:5px;margin-bottom:7px;display:flex;justify-content:space-between;align-items:baseline;
@@ -6922,25 +6922,28 @@ const KP_PRINT_CSS = `
 .pp-head span.small{font-family:var(--font-body);font-weight:600;font-size:14px;}
 .pp-grid{
   display:grid;
-  grid-template-columns:1fr 1fr 1fr;
+  grid-template-columns:repeat(6,1fr);
   grid-template-areas:
-    "goalhead goalhead goalhead"
-    "goalA goalB goalC"
-    "colA colB colExtra";
+    "goalhead goalhead goalhead goalhead goalhead goalhead"
+    "goalA goalA goalB goalB goalC goalC"
+    "colA colA colA colB colB colB"
+    "colExtra colExtra colExtra colExtra colExtra colExtra";
   gap:0 16px;
 }
 .pp-grid2{
   display:grid;
-  grid-template-columns:2fr 1fr 1fr;
+  grid-template-columns:1fr 1fr;
   grid-template-areas:
-    "goals lineup1 lineup2";
+    "goals goals"
+    "lineup1 lineup2";
   gap:0 16px;
 }
 .pp-page2{ page-break-before:always; break-before:page; }
 .pp-colA{grid-area:colA;border-right:1px solid #ccc;padding-right:14px;}
-.pp-colB{grid-area:colB;border-right:1px solid #ccc;padding-right:14px;}
-.pp-colExtra{grid-area:colExtra;}
-.pp-goals{grid-area:goals;border-right:1px solid #ccc;padding-right:14px;border-top:1px solid #ccc;margin-top:8px;padding-top:6px;}
+.pp-colB{grid-area:colB;}
+.pp-colExtra{grid-area:colExtra;border-top:1px solid #ccc;margin-top:8px;padding-top:6px;display:grid;grid-template-columns:1fr 1fr;gap:0 16px;}
+.pp-colExtra > .pp-block:first-child{border-right:1px solid #ccc;padding-right:14px;}
+.pp-goals{grid-area:goals;border-top:1px solid #ccc;margin-top:8px;padding-top:6px;}
 .pp-lineup1{grid-area:lineup1;border-right:1px solid #ccc;padding-right:14px;border-top:1px solid #ccc;margin-top:8px;padding-top:6px;}
 .pp-lineup2{grid-area:lineup2;border-top:1px solid #ccc;margin-top:8px;padding-top:6px;}
 .pp-goalhead{grid-area:goalhead;}
@@ -7167,7 +7170,7 @@ function kpPrintPlan(p) {
 <title>Kampplan – ${kpEscapeHtml(p.opponent || "Uden navn")}</title>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap');
-@page{ size:A4 landscape; margin:9mm; }
+@page{ size:A4 portrait; margin:9mm; }
 *{box-sizing:border-box;}
 body{margin:0;padding:14px;background:#fff;}
 :root{ --font-display:'Oswald','Arial Narrow',sans-serif; --font-body:'Inter',-apple-system,sans-serif; }
